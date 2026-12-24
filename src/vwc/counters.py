@@ -425,33 +425,52 @@ class UutilsCounter(TextCounter):
 
 class BSDCounter(Counter):
     """
-    FreeBSD/macOS wc. Words are split by iswspace() alone, and the longest
-    line is measured in characters (or bytes), not display width. With -m in
-    a multibyte locale it decodes; otherwise every byte is a character.
+    FreeBSD and macOS wc. Words are split by iswspace() alone, and the
+    longest line is counted in characters (or bytes), not display width, and
+    only when a newline ends it.
+
+    With decode=False every byte is a character. Otherwise text is decoded,
+    and what happens to invalid bytes depends on the flavour; FreeBSD counts
+    each as a character, classifies its byte value, and warns once.
     """
 
-    def __init__(self, wanted: Wanted, ctype: CType, multi: bool, warn_invalid):
+    def __init__(self, wanted: Wanted, ctype: CType, decode: bool, warn_invalid=None):
         super().__init__(wanted)
-        self.multi = multi
+        self.ctype = ctype
         self.warn_invalid = warn_invalid
         self.warned = False
-        if multi:
+        self.decoder = None
+        if decode:
             self.decoder = codecs.getincrementaldecoder(ctype.encoding)(errors="surrogateescape")
-            self.ctype = ctype
             self.words = Replacer()
             self.seen: set[str] = set()
         else:
             table = bytearray(range(256))
             for b in range(256):
-                if ctype.iswspace(b):
+                if self.byte_is_space(b):
                     table[b] = 0x20
                 elif b in BYTES_SPACE:
                     table[b] = ord("x")
             self.byte_table = bytes(table)
 
+    def byte_is_space(self, byte: int) -> bool:
+        """Is a byte white space, when not decoding?"""
+        return self.ctype.iswspace(byte)
+
+    def error_code(self, byte: int) -> int:
+        """The character an undecodable byte is treated as."""
+        return byte
+
+    def invalid(self, text: str, errors: list[str]) -> str:
+        """Deal with undecodable bytes (as surrogates) in text."""
+        if not self.warned:
+            self.warn_invalid()
+            self.warned = True
+        return text
+
     def feed(self, data: bytes):
         self.counts.bytes += len(data)
-        if self.multi:
+        if self.decoder:
             self.process(self.decoder.decode(data))
         else:
             self.counts.chars += len(data)
@@ -462,32 +481,38 @@ class BSDCounter(Counter):
                 self.measure(data, b"\n")
 
     def finish(self):
-        if self.multi:
-            pending = self.decoder.getstate()[0]
-            if pending and not self.warned:
-                self.warn_invalid()
-                self.warned = True
-        self.end_line()
+        # A partial character at the end is neither counted nor measured,
+        # and the last line only counts if it ends with a newline.
+        if self.decoder and self.decoder.getstate()[0]:
+            self.incomplete()
+
+    def incomplete(self):
+        """The input ended part way through a character."""
+        if not self.warned:
+            self.warn_invalid()
+            self.warned = True
 
     def process(self, text: str):
         if not text:
             return
         present = None if text.isascii() else set(text)
+        if present:
+            errors = [c for c in present if ERROR_LOW <= ord(c) <= ERROR_HIGH]
+            if errors:
+                text = self.invalid(text, errors)
+                present = set(text)
         new = (present or set(text)) - self.seen
         if new:
             self.seen |= new
             for c in new:
                 code = ord(c)
                 if ERROR_LOW <= code <= ERROR_HIGH:
-                    code -= 0xDC00  # an invalid byte is used as is
+                    code = self.error_code(code - 0xDC00)
                 if self.ctype.iswspace(code):
                     if not c.isspace():
                         self.words.add(c, " ")
                 elif c.isspace():
                     self.words.add(c, "x")
-        if present and not self.warned and any(ERROR_LOW <= ord(c) <= ERROR_HIGH for c in present):
-            self.warn_invalid()
-            self.warned = True
         self.counts.chars += len(text)
         self.counts.lines += text.count("\n")
         if self.wanted.words:
@@ -501,3 +526,46 @@ class BSDCounter(Counter):
             self.end_line(self.line_pos + len(line))
             self.line_pos = 0
         self.line_pos += len(last)
+
+
+class NetBSDCounter(BSDCounter):
+    """
+    NetBSD wc skips undecodable bytes entirely, complaining about each one,
+    and complains about a partial character at the end only when counting
+    characters.
+    """
+
+    def __init__(self, wanted: Wanted, ctype: CType, decode: bool, warn_invalid=None, warn_incomplete=None):
+        super().__init__(wanted, ctype, decode, warn_invalid)
+        self.warn_incomplete = warn_incomplete
+
+    def invalid(self, text, errors):
+        for c in errors:
+            for _ in range(text.count(c)):
+                self.warn_invalid()
+            text = text.replace(c, "")
+        return text
+
+    def incomplete(self):
+        if self.warn_incomplete:
+            self.warn_incomplete()
+
+
+class OpenBSDCounter(BSDCounter):
+    """
+    OpenBSD wc uses isspace() on bytes unless decoding for -m, where each
+    undecodable byte is a "?" character, including a partial one at the end.
+    """
+
+    def byte_is_space(self, byte):
+        return self.ctype.isspace(byte)
+
+    def error_code(self, byte):
+        return ord("?")
+
+    def invalid(self, text, errors):
+        return text
+
+    def finish(self):
+        if self.decoder:
+            self.process(self.decoder.decode(b"", final=True))

@@ -5,8 +5,8 @@ We find the first real `wc` on the PATH (skipping ourselves) and read its
 binary for an identifying string, rather than running it, so that nothing
 gets executed just to count some lines.
 
-Set VWC_PLATFORM to override, e.g. "gnu-9.4", "busybox-1.37", "uutils-0.10"
-or "bsd".
+Set VWC_PLATFORM to override, e.g. "gnu-9.4", "busybox-1.37", "uutils-0.10",
+"freebsd", "macos", "openbsd" or "netbsd" ("bsd" is the current OS's flavour).
 """
 
 import mmap
@@ -17,6 +17,9 @@ import sys
 from dataclasses import dataclass, field
 
 FAMILIES = ("gnu", "busybox", "uutils", "bsd")
+
+# VWC_PLATFORM names for BSD flavours, and the OS they're from
+BSD_SYSTEMS = {"freebsd": "FreeBSD", "macos": "Darwin", "darwin": "Darwin", "openbsd": "OpenBSD", "netbsd": "NetBSD"}
 
 
 @dataclass(frozen=True)
@@ -109,6 +112,8 @@ def from_environment() -> Platform | None:
     if not value:
         return None
     family, _, version = value.partition("-")
+    if family in BSD_SYSTEMS:
+        return Platform("bsd", parse_version(version), find_real_wc(), system=BSD_SYSTEMS[family])
     if family not in FAMILIES:
         return None
     banner = f"BusyBox v{version}" if family == "busybox" and version else ""

@@ -20,8 +20,13 @@ for script in "$@"; do
         for command in wc vwc; do
             dir="$OUTPUT_DIR/$name/$locale/$command"
             mkdir -p "$dir"
-            env -u LANG -u LANGUAGE -u LC_CTYPE -u LC_MESSAGES LC_ALL="$locale" \
+            # (not env -u, which OpenBSD doesn't have)
+            (
+                unset LANG LANGUAGE LC_CTYPE LC_MESSAGES
+                LC_ALL="$locale"
+                export LC_ALL
                 "$HARNESS_DIR/run_test.sh" "$script" "$dir" "$command"
+            )
         done
     done
 done

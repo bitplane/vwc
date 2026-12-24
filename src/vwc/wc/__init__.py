@@ -22,9 +22,9 @@ def get_wc(platform: Platform | None = None) -> WC:
         return Uutils(platform)
 
     if platform.family == "bsd":
-        from .bsd import BSD
+        from .bsd import get_bsd
 
-        return BSD(platform)
+        return get_bsd(platform)
 
     from .gnu import GNU
 

@@ -45,7 +45,11 @@ def _load_libc():
 
 def _mb_cur_max(libc) -> int | None:
     """MB_CUR_MAX is a macro calling one of these, depending on the libc."""
-    for name in ("__ctype_get_mb_cur_max", "___mb_cur_max", "__mb_cur_max_func"):
+    names = ["__ctype_get_mb_cur_max", "___mb_cur_max", "__mb_cur_max_func"]
+    if sys.platform.startswith(("openbsd", "netbsd")):
+        # elsewhere this can be a variable, which mustn't be called
+        names.append("__mb_cur_max")
+    for name in names:
         func = getattr(libc, name, None) if libc else None
         if func is not None:
             func.restype = ctypes.c_size_t

@@ -15,6 +15,8 @@ from vwc.counters import (
     Counts,
     GNUOptions,
     GNUTextCounter,
+    NetBSDCounter,
+    OpenBSDCounter,
     UutilsCounter,
     Wanted,
     gnu_byte_counter,
@@ -64,6 +66,10 @@ def counters(ctype):
         "uutils-fast": lambda: UutilsCounter(Wanted(lines=True, chars=True), posixly_correct=False),
         "bsd-bytes": lambda: BSDCounter(EVERYTHING, ctype, False, lambda: None),
         "bsd-multi": lambda: BSDCounter(EVERYTHING, ctype, True, lambda: None),
+        "netbsd-bytes": lambda: NetBSDCounter(EVERYTHING, ctype, False, lambda: None),
+        "netbsd-multi": lambda: NetBSDCounter(EVERYTHING, ctype, True, lambda: None, lambda: None),
+        "openbsd-bytes": lambda: OpenBSDCounter(EVERYTHING, ctype, False),
+        "openbsd-multi": lambda: OpenBSDCounter(EVERYTHING, ctype, True),
     }
 
 
@@ -125,3 +131,57 @@ def test_counts_add_takes_longest_line():
     total = Counts(1, 2, 3, 4, 10)
     total.add(Counts(1, 1, 1, 1, 5))
     assert total == Counts(2, 3, 4, 5, 10)
+
+
+def test_bsd_longest_line_needs_a_newline(ctype):
+    """The BSDs only measure a line when it ends, so a final partial line doesn't count."""
+    for decode in (False, True):
+        counts = run(lambda: BSDCounter(EVERYTHING, ctype, decode, lambda: None), b"ab\nlonger line", 100)
+        assert counts.max_line == 2
+    assert run(lambda: BSDCounter(EVERYTHING, ctype, True, lambda: None), "\u754c\tX\n".encode(), 1).max_line == 3
+
+
+def warnings_from(make, data, chunk):
+    warned = []
+    run(lambda: make(lambda: warned.append("invalid"), lambda: warned.append("incomplete")), data, chunk)
+    return warned
+
+
+def test_freebsd_warns_once_and_drops_a_partial_character(ctype):
+    data = b"\xff\n\xfe\na\xc3"
+    for chunk in (1, 100):
+        warned = []
+        counts = run(lambda: BSDCounter(EVERYTHING, ctype, True, lambda: warned.append(1)), data, chunk)
+        assert warned == [1]
+        assert counts.chars == 5  # the two invalid bytes, two newlines and "a"
+    # a partial character on its own is worth a warning too
+    warned = []
+    run(lambda: BSDCounter(EVERYTHING, ctype, True, lambda: warned.append(1)), b"a\xc3", 100)
+    assert warned == [1]
+
+
+def test_netbsd_skips_invalid_bytes(ctype):
+    def make(invalid, incomplete):
+        return NetBSDCounter(EVERYTHING, ctype, True, invalid, incomplete)
+
+    data = b"a\xffb \xfe\xfd c\n"
+    for chunk in (1, 100):
+        assert warnings_from(make, data, chunk) == ["invalid"] * 3
+        counts = run(lambda: make(lambda: None, lambda: None), data, chunk)
+        assert (counts.chars, counts.words, counts.max_line) == (6, 2, 5)  # "ab  c\n"
+    assert warnings_from(make, b"a\xc3", 100) == ["incomplete"]
+
+
+def test_openbsd_counts_bad_bytes_as_characters(ctype):
+    counts = run(lambda: OpenBSDCounter(EVERYTHING, ctype, True), b"a\xffb \xc3", 1)
+    assert (counts.chars, counts.words) == (5, 2)
+
+
+@pytest.mark.parametrize(
+    ("count", "text"),
+    [(0, "0B"), (1, "1B"), (1023, "1023B"), (1024, "1.0K"), (1536, "1.5K"), (102400, "100K"), (1048576, "1.0M")],
+)
+def test_openbsd_human_sizes(count, text):
+    from vwc.wc.bsd import format_scaled
+
+    assert format_scaled(count) == text
