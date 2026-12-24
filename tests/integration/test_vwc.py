@@ -1,204 +1,243 @@
 # Note to LLMs:
 #   Don't mess with this file unless explicitly asked to change it, and if you do,
 #   do it very carefully. We spent too much time arguing about it.
+"""
+Integration tests: vwc must behave exactly like the real wc on each target.
+
+Every script in test_scripts/ is run twice per target and locale: once with the
+platform's own wc and once with vwc standing in for it. stdout, stderr, the
+combined stream, the exit code and any files the script left behind must be
+byte-for-byte identical.
+
+See targets.py for the platforms and how to choose them, and
+known_failures.py for differences we know about but haven't fixed yet.
+"""
+
+import difflib
 import os
+import re
 import shutil
 import subprocess
+import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
 
+from .known_failures import known_failure
+from .targets import Target, selected_targets
 
-# Get test scripts
-def get_test_scripts():
-    """Get all test scripts from the test_scripts directory"""
-    test_dir = Path(__file__).parent / "test_scripts"
-    return [f for f in test_dir.glob("*.sh")]
+HERE = Path(__file__).parent
+PROJECT_ROOT = HERE.parent.parent
+SCRIPTS = sorted((HERE / "test_scripts").glob("*.sh"))
+TARGETS, SKIP_REASON = selected_targets()
 
-
-# Get available platforms based on Containerfiles
-def get_platforms():
-    """Get all platforms based on available Containerfiles"""
-    containerfile_dir = Path(__file__).parent / "containerfiles"
-    return [f.name.split(".", 1)[1] for f in containerfile_dir.glob("Containerfile.*")]
+# What a shell says when a script is broken rather than wc misbehaving.
+# dash: "script.sh: 4: Syntax error: ..."  ash: "script.sh: line 4: syntax error: ..."
+SHELL_ERROR = re.compile(rb"(?im)^\S+: (?:line )?\d+: (?:.*: not found|.*syntax error|.*bad substitution)")
 
 
-# Prepare build directory
-def prepare_build_dir():
-    """Prepare build directory by copying required files"""
-    script_path = Path(__file__).parent / "build.sh"
-
-    # Make sure build script is executable
-    os.chmod(script_path, 0o755)
-
-    # Run the build script
-    subprocess.run([str(script_path)], check=True)
+def image_name(target: Target) -> str:
+    return f"vwc-test:{target.name}"
 
 
-# Build Podman image for a platform - only once per session
-@pytest.fixture(scope="session")
-def podman_image_factory(request):
-    """Build Podman images for platforms (only once per session)"""
-    # Prepare build directory
-    prepare_build_dir()
-
-    built_images = {}
-
-    def _get_image(platform):
-        if platform in built_images:
-            return built_images[platform]
-
-        # Use the build directory as context
-        build_dir = Path(__file__).parent / "build"
-        containerfile_path = Path(__file__).parent / "containerfiles" / f"Containerfile.{platform}"
-
-        # Build the image
-        image_name = f"vwc-test-{platform}"
+def build_image(target: Target):
+    """Build (or reuse from cache) the image for a container target."""
+    with tempfile.TemporaryDirectory() as context:
+        for name in ("pyproject.toml", "README.md"):
+            shutil.copy(PROJECT_ROOT / name, context)
 
         result = subprocess.run(
-            ["podman", "build", "-t", image_name, "-f", str(containerfile_path), str(build_dir)],
+            [
+                "podman",
+                "build",
+                "-t",
+                image_name(target),
+                "--build-arg",
+                f"BASE={target.image}",
+                "--build-arg",
+                f"PACKAGES={target.packages}",
+                "-f",
+                str(HERE / "Containerfile"),
+                context,
+            ],
             capture_output=True,
             text=True,
         )
-
-        if result.returncode != 0:
-            raise RuntimeError(f"Podman build failed: {result.stderr}")
-
-        built_images[platform] = image_name
-        return image_name
-
-    # Cleanup after tests
-    def _cleanup():
-        for image_name in built_images.values():
-            try:
-                subprocess.run(["podman", "rmi", image_name], check=False)
-            except Exception:
-                pass
-
-    request.addfinalizer(_cleanup)
-    return _get_image
+    if result.returncode != 0:
+        raise RuntimeError(f"Podman build failed for {target.name}:\n{result.stderr}")
 
 
-def empty_dir(path: Path):
-    """Remove all files and directories in the given path, then recreate it"""
-    if path.exists():
-        for child in path.iterdir():
-            if child.is_file() or child.is_symlink():
-                child.unlink()
-            elif child.is_dir():
-                shutil.rmtree(child)
-    else:
-        path.mkdir(parents=True)
+def coverage_data_file(config) -> Path | None:
+    """If pytest-cov is measuring this session, where its data file lives."""
+    plugin = config.pluginmanager.getplugin("_cov")
+    controller = getattr(plugin, "cov_controller", None)
+    if not controller or not controller.cov:
+        return None
+    return Path(controller.cov.config.data_file).absolute()
 
 
-# Run a test with either original wc or vwc
-def run_test(image_name, script_path, use_vwc=False):
-    """Run a test script in the container with either original wc or vwc"""
-    output_dir = Path(f"/tmp/vwc-test-{os.getpid()}/{script_path.stem}/{use_vwc}")
-    # remove and recreate the output dir
-    empty_dir(output_dir)
+def run_target(target: Target, scripts: list[Path], output_dir: Path, coverage: bool):
+    """Run the scripts on a target, both ways, in every locale."""
+    locales = ",".join(target.locales)
 
-    # Get project source
-    project_root = Path(__file__).parent.parent.parent
-
-    # Use the run_test.sh script
-    runner_script = Path(__file__).parent / "run_test.sh"
-
-    # Run the container
-    subprocess.run(
-        [
+    if target.image:
+        build_image(target)
+        harness, output = Path("/harness"), Path("/output")
+        command = [
             "podman",
             "run",
             "--rm",
-            # Mount the source directory
+            # vwc's source, the harness and somewhere to write results
             "-v",
-            f"{project_root}:/app:ro",
-            # Mount test script and runner
+            f"{PROJECT_ROOT}:/app:ro",
             "-v",
-            f"{script_path.absolute()}:/test_script.sh:ro",
-            "-v",
-            f"{runner_script.absolute()}:/run_test.sh:ro",
-            # Mount output directory
+            f"{HERE}:/harness:ro",
             "-v",
             f"{output_dir}:/output",
-            image_name,
-            "/run_test.sh",
-            "/test_script.sh",
-            "/output",
-            "vwc" if use_vwc else "wc",
-        ],
-        check=True,
-        capture_output=True,
-    )
+        ]
+        if coverage:
+            for name, value in coverage_env(harness, output).items():
+                command += ["-e", f"{name}={value}"]
+        command += [image_name(target), "/harness/run_all.sh", "/output", locales]
+        command += [f"/harness/test_scripts/{s.name}" for s in scripts]
+        env = None
+    else:
+        # Run on this machine, with this venv's vwc on the PATH
+        command = [str(HERE / "run_all.sh"), str(output_dir), locales, *map(str, scripts)]
+        env = dict(os.environ)
+        env["PATH"] = f"{Path(sys.executable).parent}{os.pathsep}{env['PATH']}"
+        if coverage:
+            env.update(coverage_env(HERE, output_dir))
 
-    return output_dir
+    result = subprocess.run(command, env=env, capture_output=True, text=True)
+    if result.returncode != 0:
+        raise RuntimeError(f"Running {target.name} failed:\n{result.stdout}\n{result.stderr}")
 
 
-def assert_identical(wc_dir, vwc_dir):
-    """Compare all files in the output directories"""
+def coverage_env(harness: Path, output: Path) -> dict:
+    """Environment that makes vwc record coverage (see coverage/sitecustomize.py)."""
+    return {
+        "PYTHONPATH": str(harness / "coverage"),
+        "COVERAGE_PROCESS_START": str(harness / "coverage" / "coveragerc"),
+        "VWC_COVERAGE_DIR": str(output / "coverage"),
+    }
 
-    # Get all files in both directories
-    all_files = set()
-    for file_path in wc_dir.glob("*"):
-        all_files.add(file_path.name)
-    for file_path in vwc_dir.glob("*"):
-        all_files.add(file_path.name)
 
-    all_files = sorted(all_files)
+def collect_coverage(target: Target, output_dir: Path, data_file: Path):
+    """Move a target's coverage data next to pytest-cov's, which combines it."""
+    for n, path in enumerate(sorted((output_dir / "coverage").glob(".coverage.*"))):
+        shutil.move(path, data_file.with_name(f"{data_file.name}.vwc-{target.name}.{n}"))
 
-    if not all_files:
+
+@pytest.fixture(scope="session")
+def target_results(request, tmp_path_factory):
+    """
+    Run every target selected in this session once, all at the same time,
+    starting when the first test asks for one. Returns a function that waits
+    for a target and gives its results directory.
+    """
+    data_file = coverage_data_file(request.config)
+
+    # Which scripts each target needs to run
+    wanted: dict[Target, list[Path]] = {}
+    for item in request.session.items:
+        params = getattr(getattr(item, "callspec", None), "params", {})
+        target, script = params.get("target"), params.get("script")
+        if target and script not in wanted.setdefault(target, []):
+            wanted[target].append(script)
+
+    # Made up front: pytest's temp dirs aren't safe to create from threads
+    output_dirs = {target: tmp_path_factory.mktemp(target.name, numbered=False) for target in wanted}
+
+    def _run(target: Target) -> Path:
+        output_dir = output_dirs[target]
+        run_target(target, wanted[target], output_dir, coverage=data_file is not None)
+        if data_file:
+            collect_coverage(target, output_dir, data_file)
+        return output_dir
+
+    workers = int(os.environ.get("VWC_JOBS", min(6, os.cpu_count() or 1)))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = {target: pool.submit(_run, target) for target in wanted}
+        yield lambda target: futures[target].result()
+
+
+def read(path: Path) -> bytes:
+    return path.read_bytes() if path.exists() else b""
+
+
+def assert_meaningful(wc_dir: Path):
+    """
+    The real wc's run has to have actually tested something. A broken script
+    fails the same way with both commands, which would otherwise pass.
+    """
+    assert read(wc_dir / "syntax").strip() == b"0", "test script has a syntax error"
+    assert read(wc_dir / "exitcode").strip() != b"124", "test script timed out"
+
+    for name in ("stderr", "combined"):
+        match = SHELL_ERROR.search(read(wc_dir / name))
+        assert not match, f"test script is broken: {match.group(0).decode(errors='replace')}"
+
+    assert read(wc_dir / "stdout") or read(wc_dir / "stderr"), "test script produced no output"
+
+
+def assert_identical(wc_dir: Path, vwc_dir: Path):
+    """Compare every file in the two result directories."""
+    expected_files = {p.relative_to(wc_dir) for p in wc_dir.rglob("*") if p.is_file()}
+    actual_files = {p.relative_to(vwc_dir) for p in vwc_dir.rglob("*") if p.is_file()}
+
+    if not expected_files and not actual_files:
         raise ValueError("No files found in either output directory")
 
-    # Compare each file
-    for filename in all_files:
-        expected_file = wc_dir / filename
-        actual_file = vwc_dir / filename
+    assert actual_files - expected_files == set(), "Unexpected files"
+    assert expected_files - actual_files == set(), "Missing expected files"
 
-        assert expected_file.exists(), f"Unexpected file: {filename}"
-        assert actual_file.exists(), f"Missing expected file: {filename}"
+    for name in sorted(expected_files, key=str):
+        expected = read(wc_dir / name)
+        actual = read(vwc_dir / name)
 
-        # skip directories, but only if they're in both
-        if expected_file.is_dir() and actual_file.is_dir():
-            continue
+        if actual != expected:
+            diff = difflib.unified_diff(
+                [repr(line) for line in expected.splitlines(keepends=True)],
+                [repr(line) for line in actual.splitlines(keepends=True)],
+                "wc",
+                "vwc",
+                lineterm="",
+            )
+            print(f"Differences in {name}:\n" + "\n".join(diff) + "\n")
 
-        # Compare file contents
-        with open(expected_file, "rb") as f:
-            expected = f.read()
-        with open(actual_file, "rb") as f:
-            actual = f.read()
-
-        print(f"Comparing {filename}:\n")
-        print(f"Expected: {expected}")
-        print(f"Actual:   {actual}\n\n")
-
-        assert actual == expected, f"Differences in {filename}"
+        assert actual == expected, f"Differences in {name}"
 
 
-# Generate test parameters
 def pytest_generate_tests(metafunc):
-    """Generate test functions for each test script and platform"""
-    if "script" in metafunc.fixturenames and "platform" in metafunc.fixturenames:
-        scripts = get_test_scripts()
-        platforms = get_platforms()
+    """One test per target, locale and script."""
+    if not {"script", "target", "locale"} <= set(metafunc.fixturenames):
+        return
 
-        metafunc.parametrize("script", scripts, ids=[s.stem for s in scripts])
-        metafunc.parametrize("platform", platforms)
+    params = []
+    for target in TARGETS:
+        for locale in target.locales:
+            for script in SCRIPTS:
+                reason = known_failure(script.stem, target.name, locale)
+                marks = [pytest.mark.xfail(reason=reason, strict=True)] if reason else []
+                params.append(
+                    pytest.param(script, target, locale, id=f"{target.name}-{locale}-{script.stem}", marks=marks)
+                )
+
+    if not params:
+        params = [pytest.param(None, None, None, marks=pytest.mark.skip(reason=SKIP_REASON))]
+
+    metafunc.parametrize("script,target,locale", params)
 
 
-# Test function
-def test_vwc_integration(script, platform, podman_image_factory):
+def test_vwc_integration(script, target, locale, target_results):
     """Test that vwc behaves identically to the platform's native wc"""
-    # Get the Podman image for this platform
-    image_name = podman_image_factory(platform)
-
-    # Run with original wc
-    wc_output_dir = run_test(image_name, script, use_vwc=False)
-
-    # Run with vwc
-    vwc_output_dir = run_test(image_name, script, use_vwc=True)
+    results = target_results(target) / script.stem / locale
 
     print("script contents:")
     print(script.read_text())
 
-    # Compare all output files
-    assert_identical(wc_output_dir, vwc_output_dir)
+    assert_meaningful(results / "wc")
+    assert_identical(results / "wc", results / "vwc")

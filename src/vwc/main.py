@@ -1,4 +1,3 @@
-# src/vwc/main.py - update this file
 """
 Main entry point for vwc.
 """
@@ -9,23 +8,19 @@ import sys
 from vwc.wc import get_wc
 
 
-def main():
-    """Main entry point."""
-    # Handle broken pipe gracefully
+def main() -> int:
+    """Run as whichever wc this platform has."""
+    # Die quietly on a broken pipe, like the real thing
     signal.signal(signal.SIGPIPE, signal.SIG_DFL)
 
-    # Handle other common signals
     for sig in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, lambda s, _f: sys.exit(128 + s))
 
     try:
-        wc = get_wc()
-        wc.parse_args(sys.argv[1:])
-        code = wc.run()
-        return code
+        return get_wc().run(sys.argv[1:])
     except KeyboardInterrupt:
         sys.stderr.write("\n")
-        return 130  # Standard exit code for SIGINT
+        return 130
 
 
 if __name__ == "__main__":

@@ -1,48 +1,105 @@
-# src/vwc/wc/busybox.py
-import sys
+"""
+BusyBox wc, ported from coreutils/wc.c, as built against musl (Alpine).
 
-from .linux import Linux
+Option errors are worded by musl's getopt; on a glibc build they would be
+glibc's instead.
+"""
+
+import os
+
+from vwc.counters import BusyBoxCounter, Counts, Wanted
+from vwc.ctype import CType
+from vwc.getopt import OptError, getopt_long, musl_message
+
+from .base import WC, strerror
+
+USAGE = """\
+Usage: wc [-cmlwL] [FILE]...
+
+Count lines, words, and bytes for FILEs (or stdin)
+
+\t-c\tCount bytes
+\t-m\tCount characters
+\t-l\tCount newlines
+\t-w\tCount words
+\t-L\tPrint longest line length
+"""
 
 
-class BusyBox(Linux):
-    """
-    wc - word, line, and byte count
+class BusyBox(WC):
+    # stdio buffering, as musl's BUFSIZ. Its error messages flush stdout
+    # first, like GNU's.
+    stdout_capacity = 1024
 
-    Usage: wc [-cmlwL] [FILE]...
+    def main(self, args):
+        if args[:1] == ["--help"]:
+            self.exec_real(["--help"])
+            self.stderr(self.banner() + USAGE)
+            return 0
 
-    Count lines, words, and bytes for FILEs (or stdin)
-    """
+        options = set()
+        operands = []
+        for opt in getopt_long(args, "lwmcL", [], operands):
+            if isinstance(opt, OptError):
+                self.warn(musl_message(opt))
+                self.stderr(self.banner() + USAGE)
+                return 1
+            options.add(opt.key)
 
-    def add_platform_args(self, parser):
-        """BusyBox-specific arguments."""
-        # BusyBox supports -L
-        parser.add_argument("-L", action="store_true", dest="max_line_length", help="print longest line length")
+        if not options:
+            options = {"l", "w", "c"}
+        self.wanted = Wanted("l" in options, "w" in options, "m" in options, "c" in options, "L" in options)
+        unicode = CType().multibyte
 
-        # BusyBox only supports --help (not -h)
-        parser.add_argument("--help", action="help", help="display help and exit")
+        names: list[str | None] = operands or [None]
+        # One file and one count: no padding
+        self.first_format = "{:d}" if len(names) <= 1 and len(options) == 1 else "{:9d}"
 
-    def print_line(self, counts, filename, file=sys.stdout):
-        """Format and print count line for a file with BusyBox formatting."""
-        if self.use_padding():
-            # BusyBox format: 9-character fields right-justified with a space between fields
-            output = " ".join(f"{count:9d}" for count in counts)
-        else:
-            output = f"{counts[0]}"
+        status = 0
+        totals = Counts()
+        for name in names:
+            if name is None or name == "-":
+                fd = 0
+            else:
+                try:
+                    fd = os.open(name, os.O_RDONLY)
+                except OSError as e:
+                    self.warn(f"{name}: {strerror(e)}")
+                    status = 1
+                    continue
 
-        # Add filename if not empty
-        if filename:
-            output += f" {filename}"
+            counter = BusyBoxCounter(self.wanted, unicode)
+            error = self.count(fd, counter, name, self.format_line)
+            if fd:
+                os.close(fd)
+            if error:
+                self.warn(f"{name if name is not None else 'standard input'}: {strerror(error)}")
+                status = 1
 
-        print(output, file=file, flush=True)
+            self.write(self.format_line(counter.counts, name))
+            totals.add(counter.counts)
 
-    def use_padding(self):
-        """
-        BusyBox-specific padding rules.
-        BusyBox uses padding for -L only when processing multiple files.
-        """
-        has_max_line_length = getattr(self.args, "max_line_length", False)
-        has_multiple_files = len(self.args.files) > 1
-        columns = ("lines", "words", "bytes", "chars")
-        column_count = sum(1 for arg in columns if hasattr(self.args, arg) and getattr(self.args, arg))
+        if len(names) > 1:
+            self.write(self.format_line(totals, "total"))
 
-        return column_count > 1 or (has_max_line_length and has_multiple_files)
+        return status
+
+    def banner(self) -> str:
+        banner = self.platform.banner or "BusyBox"
+        return f"{banner} multi-call binary.\n\n"
+
+    def format_line(self, counts: Counts, name: str | None) -> bytes:
+        wanted = self.wanted
+        values = [
+            (wanted.lines, counts.lines),
+            (wanted.words, counts.words),
+            (wanted.chars, counts.chars),
+            (wanted.bytes, counts.bytes),
+            (wanted.max_line, counts.max_line),
+        ]
+        fields = [value for shown, value in values if shown]
+        text = self.first_format.format(fields[0]) + "".join(f" {value:9d}" for value in fields[1:])
+        out = text.encode()
+        if name is not None:
+            out += b" " + os.fsencode(name)
+        return out + b"\n"

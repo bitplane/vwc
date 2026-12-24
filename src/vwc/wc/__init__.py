@@ -1,47 +1,34 @@
-import os
-import platform
+"""
+wc implementations, one per family of real wc.
+"""
 
-from .wc import WC
+from vwc.platform import Platform, detect
+
+from .base import WC
 
 
-def get_wc() -> WC:
-    """
-    Get the appropriate platform implementation by checking the $PATH.
+def get_wc(platform: Platform | None = None) -> WC:
+    """The wc implementation that matches this platform."""
+    platform = platform or detect()
 
-    We don't use subprocess in here because the project will be flagged as unsafe
-    by security tools. Which is fair.
-    """
-    system = platform.system()
+    if platform.family == "busybox":
+        from .busybox import BusyBox
 
-    if system == "Linux":
-        # Check all directories in PATH
-        path_dirs = os.environ.get("PATH", "").split(os.pathsep)
-        for directory in path_dirs:
-            wc_path = os.path.join(directory, "wc")
-            if os.path.islink(wc_path):
-                try:
-                    target = os.readlink(wc_path)
-                    if os.path.basename(target) == "busybox" or "busybox" in target:
-                        from vwc.wc.busybox import BusyBox
+        return BusyBox(platform)
 
-                        return BusyBox()
-                except (OSError, IOError):
-                    pass
+    if platform.family == "uutils":
+        from .uutils import Uutils
 
-        # Default to GNU on Linux
-        from vwc.wc.gnu import GNU
+        return Uutils(platform)
 
-        return GNU()
+    if platform.family == "bsd":
+        from .bsd import BSD
 
-    elif system in ("FreeBSD", "OpenBSD", "NetBSD", "Darwin"):
-        from vwc.wc.bsd import BSD
+        return BSD(platform)
 
-        return BSD()
-    else:
-        # Default to GNU for unknown platforms
-        from vwc.wc.gnu import GNU
+    from .gnu import GNU
 
-        return GNU()
+    return GNU(platform)
 
 
 __all__ = ["get_wc", "WC"]

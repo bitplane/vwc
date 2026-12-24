@@ -1,0 +1,114 @@
+# Compares vwc with the real wc on every platform we impersonate.
+#
+# Linux targets run in podman containers, one job per target (the list
+# comes from tests/integration/targets.py). BSDs and macOS run the same
+# tests natively against their own wc, with VWC_TARGETS=local.
+#
+# This file isn't part of the project template, so update-template leaves it alone.
+
+name: Integration tests
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+jobs:
+  targets:
+    runs-on: ubuntu-latest
+    outputs:
+      names: ${{ steps.list.outputs.names }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: list
+        run: |
+          names=$(cd tests/integration && python3 -c \
+            'import json; from targets import CONTAINER_TARGETS; print(json.dumps([t.name for t in CONTAINER_TARGETS]))')
+          echo "names=$names" >> "$GITHUB_OUTPUT"
+
+  linux:
+    needs: targets
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.targets.outputs.names) }}
+    name: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build dev environment
+        run: make dev
+      - name: Integration tests
+        env:
+          VWC_TARGETS: ${{ matrix.target }}
+        run: |
+          source .venv/bin/activate
+          pytest tests/integration -v
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Integration tests
+        env:
+          VWC_TARGETS: local
+          VWC_LOCALES: C,en_US.UTF-8
+        run: |
+          python -m venv .venv
+          source .venv/bin/activate
+          pip install -e . pytest
+          pytest tests/integration -v
+
+  freebsd:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: vmactions/freebsd-vm@v1
+        with:
+          usesh: true
+          prepare: pkg install -y python3
+          run: |
+            python3 -m venv .venv
+            . .venv/bin/activate
+            pip install -e . pytest
+            VWC_TARGETS=local VWC_LOCALES=C,C.UTF-8 pytest tests/integration -v
+
+  # vwc's BSD support is ported from FreeBSD. OpenBSD and NetBSD differ (no -L,
+  # other error messages), so these show how far off we are without failing.
+  openbsd:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: vmactions/openbsd-vm@v1
+        with:
+          usesh: true
+          prepare: pkg_add python%3
+          run: |
+            python3 -m venv .venv
+            . .venv/bin/activate
+            pip install -e . pytest
+            VWC_TARGETS=local VWC_LOCALES=C,en_US.UTF-8 pytest tests/integration -v
+
+  netbsd:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: vmactions/netbsd-vm@v1
+        with:
+          usesh: true
+          prepare: /usr/sbin/pkg_add pkgin && pkgin -y install python312
+          run: |
+            python3.12 -m venv .venv
+            . .venv/bin/activate
+            pip install -e . pytest
+            VWC_TARGETS=local VWC_LOCALES=C,en_US.UTF-8 pytest tests/integration -v

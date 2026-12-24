@@ -15,18 +15,53 @@ $ echo "hey" | vwc -l
 1
 ```
 
+## 🎭 What it pretends to be
+
+`vwc` finds the real `wc` on your `PATH`, reads its binary to see what it is,
+and copies its output, errors and exit codes byte for byte:
+
+* GNU coreutils 8.30 to 9.11, including version differences (`--total`,
+  what counts as a word, non-breaking spaces, when errors are reported)
+* uutils coreutils (Ubuntu's default `wc` since 25.10)
+* BusyBox 1.35 to 1.37 (as built on Alpine)
+* FreeBSD and macOS
+
+Character classes and display widths come from your C library, in your
+locale, so they agree with the real thing. `--help` and `--version` hand over
+to the real `wc`, because their text depends on how your distro built it.
+
+Set `VWC_PLATFORM` (e.g. `gnu-9.4`, `busybox-1.37`, `uutils`, `bsd`) to
+pretend to be something else.
+
+## 🧪 Testing
+
+```bash
+$ make test                                  # unit tests + every container target
+$ VWC_TARGETS='gnu-*' make test              # some targets (globs work)
+$ VWC_TARGETS=local make test                # against this machine's wc
+$ VWC_TARGETS=gnu-9.7 make coverage          # coverage includes the containers
+```
+
+Each script in `tests/integration/test_scripts` runs with the real `wc` and
+with `vwc`, in the `C` and `C.UTF-8` locales, on each target in
+`tests/integration/targets.py`, and everything has to match. Linux targets
+run in podman; CI runs FreeBSD, OpenBSD, NetBSD and macOS natively.
+
 ## ✅ To Do
 
 - [x] Detect platform and mirror it
-- [ ] Integration tests
+- [x] Integration tests
   - [x] Create runner
-  - [ ] Containers
-    - [x] GNU
+  - [x] Containers
+    - [x] GNU (8.30 → 9.11, glibc and musl)
+    - [x] uutils
     - [x] BusyBox
-    - [ ] BSD
-  - [ ] Coverage
-    - [ ] Prove it:  merge `.coverage` from containers
-    - [ ] Write more tests
+    - [x] BSD (FreeBSD/macOS/OpenBSD/NetBSD in CI)
+  - [x] Coverage
+    - [x] Prove it: merge `.coverage` from containers
+    - [x] Write more tests
+- [ ] OpenBSD and NetBSD (currently pretends to be FreeBSD)
+- [ ] Translated messages in non-English locales
 - [ ] Performance tune
   - [ ] Evaluate options
     - [x] `numba`
@@ -46,9 +81,10 @@ $ echo "hey" | vwc -l
 
 ## 💣 Known bugs
 
-- Needs to get text length from a proper API
 - BusyBox closes stdin on first ctrl+d, gnu does not
-- Performance is terrible since dropping Numba bloat
+- GNU's `--debug` is accepted but says nothing
+- BusyBox built against glibc would word its option errors differently
+- Performance is still pure Python, though it now counts a chunk at a time
 
 ## ⚖️ License
 

@@ -1,0 +1,142 @@
+"""
+The C library's idea of characters, in the user's locale.
+
+wc's results depend on the locale: what's a character, what's printable,
+what's white space and how wide things are. The only way to agree with the
+real wc is to ask the same C library it does, so we call it with ctypes.
+If that's not possible we fall back to Python's Unicode tables.
+"""
+
+import codecs
+import ctypes
+import locale
+import os
+import sys
+import unicodedata
+
+import wcwidth as _wcwidth
+
+WEOF = 0xFFFFFFFF
+
+
+def _was_c_locale() -> bool:
+    """
+    Python changes a C/POSIX locale into UTF-8 at startup (PEP 538 and 540),
+    which would make us think the user wanted UTF-8. UTF-8 mode is switched on
+    by a C locale, so if it's on without being asked for, the locale was C.
+    """
+    return bool(sys.flags.utf8_mode) and "PYTHONUTF8" not in os.environ
+
+
+def _load_libc():
+    try:
+        libc = ctypes.CDLL(None)
+        for name in ("iswspace", "iswprint"):
+            getattr(libc, name).argtypes = [ctypes.c_uint]
+            getattr(libc, name).restype = ctypes.c_int
+        libc.wcwidth.argtypes = [ctypes.c_int]
+        libc.wcwidth.restype = ctypes.c_int
+        libc.btowc.argtypes = [ctypes.c_int]
+        libc.btowc.restype = ctypes.c_uint
+        return libc
+    except (OSError, AttributeError):
+        return None
+
+
+def _mb_cur_max(libc) -> int | None:
+    """MB_CUR_MAX is a macro calling one of these, depending on the libc."""
+    for name in ("__ctype_get_mb_cur_max", "___mb_cur_max", "__mb_cur_max_func"):
+        func = getattr(libc, name, None) if libc else None
+        if func is not None:
+            func.restype = ctypes.c_size_t
+            return func()
+    return None
+
+
+class CType:
+    """Character classification in the current LC_CTYPE locale."""
+
+    def __init__(self):
+        if _was_c_locale():
+            locale.setlocale(locale.LC_CTYPE, "C")
+
+        self.libc = _load_libc()
+
+        try:
+            codeset = locale.nl_langinfo(locale.CODESET)
+        except (AttributeError, ValueError):
+            codeset = ""
+
+        mb_cur_max = _mb_cur_max(self.libc)
+        if mb_cur_max is None:
+            mb_cur_max = 4 if "UTF-8" in codeset.upper().replace("UTF8", "UTF-8") else 1
+
+        # Is the locale multibyte at all? (if not, characters are bytes)
+        self.multibyte = mb_cur_max > 1
+
+        # The codec for decoding multibyte text
+        self.encoding = "utf-8"
+        if self.multibyte and codeset:
+            try:
+                self.encoding = codecs.lookup(codeset).name
+            except LookupError:
+                pass
+
+        self._iswspace = {}
+        self._iswprint = {}
+        self._wcwidth = {}
+
+    # Single bytes
+
+    def isprint(self, byte: int) -> bool:
+        func = getattr(self.libc, "isprint", None)
+        if func is not None:
+            return bool(func(byte))
+        return 0x20 <= byte < 0x7F
+
+    def isspace(self, byte: int) -> bool:
+        func = getattr(self.libc, "isspace", None)
+        if func is not None:
+            return bool(func(byte))
+        return byte in b" \t\n\v\f\r"
+
+    def btowc(self, byte: int) -> int:
+        """The wide character for a single byte, or WEOF."""
+        if self.libc:
+            return self.libc.btowc(byte)
+        return byte if byte < 0x80 else WEOF
+
+    # Wide characters
+
+    def iswspace(self, char: int) -> bool:
+        try:
+            return self._iswspace[char]
+        except KeyError:
+            if self.libc:
+                result = bool(self.libc.iswspace(char))
+            else:
+                result = chr(char).isspace() and char not in (0x1C, 0x1D, 0x1E, 0x1F, 0x85, 0xA0, 0x2007, 0x202F)
+            self._iswspace[char] = result
+            return result
+
+    def iswprint(self, char: int) -> bool:
+        try:
+            return self._iswprint[char]
+        except KeyError:
+            if self.libc:
+                result = bool(self.libc.iswprint(char))
+            else:
+                result = unicodedata.category(chr(char)) not in ("Cc", "Cs", "Cn", "Zl", "Zp")
+            self._iswprint[char] = result
+            return result
+
+    def wcwidth(self, char: int) -> int:
+        try:
+            return self._wcwidth[char]
+        except KeyError:
+            if self.libc:
+                result = self.libc.wcwidth(char)
+            else:
+                result = _wcwidth.wcwidth(chr(char))
+            self._wcwidth[char] = result
+            return result

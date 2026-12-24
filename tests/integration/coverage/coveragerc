@@ -1,0 +1,6 @@
+# Coverage settings for vwc runs inside the integration tests.
+# The data is moved next to pytest-cov's and combined with it.
+[run]
+parallel = True
+source_pkgs = vwc
+data_file = ${VWC_COVERAGE_DIR}/.coverage

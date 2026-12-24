@@ -21,8 +21,7 @@ dev = [
     "build",
     "twine",
     "ruff",
-    "pydoc-markdown",
-    "podman"
+    "pydoc-markdown"
 ]
 
 [project.scripts]
@@ -38,3 +37,7 @@ target-version = "py310"
 
 [tool.ruff.format]
 docstring-code-format = true
+
+[tool.coverage.paths]
+# The integration tests run vwc from /app inside containers
+vwc = ["src/vwc", "/app/src/vwc"]
