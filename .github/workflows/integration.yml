@@ -90,9 +90,10 @@ jobs:
       - uses: vmactions/openbsd-vm@v1
         with:
           usesh: true
-          prepare: pkg_add python%3.13 py3-pip
+          prepare: pkg_add python%3 py3-pip
           run: |
-            /usr/local/bin/python3.13 -m venv ~/venv
+            python=$(ls /usr/local/bin/python3.* | grep -E '/python3[.][0-9]+$' | tail -n 1)
+            "$python" -m venv ~/venv
             . ~/venv/bin/activate
             pip install -e . pytest
             VWC_TARGETS=local VWC_LOCALES=C,en_US.UTF-8 pytest tests/integration -v
