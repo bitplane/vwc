@@ -117,8 +117,9 @@ class GNU(WC):
             n_args += 1
             skip = False
             if files_from == "-" and name == "-":
+                stdin = "standard input" if self.platform.at_least(9, 8) else "stdin"
                 self.warn(
-                    f"when reading file names from stdin, no file name of {quote_shell('-', always=True)} allowed"
+                    f"when reading file names from {stdin}, no file name of {quote_shell('-', always=True)} allowed"
                 )
                 skip = True
             if name == "":

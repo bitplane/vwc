@@ -106,7 +106,7 @@ class Uutils(WC):
                 self.status = 1
                 continue
             if files_from == "-" and name == "-":
-                self.warn("when reading file names from stdin, no file name of '-' allowed")
+                self.warn("when reading file names from standard input, no file name of '-' allowed")
                 self.status = 1
                 continue
 

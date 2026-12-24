@@ -67,6 +67,8 @@ jobs:
           pip install -e . pytest
           pytest tests/integration -v
 
+  # Package names and Python paths below are the ones known to work on each
+  # vmactions image.
   freebsd:
     runs-on: ubuntu-latest
     steps:
@@ -74,41 +76,37 @@ jobs:
       - uses: vmactions/freebsd-vm@v1
         with:
           usesh: true
-          prepare: pkg install -y python3
+          prepare: pkg install -y python311
           run: |
-            python3 -m venv .venv
-            . .venv/bin/activate
+            /usr/local/bin/python3.11 -m venv ~/venv
+            . ~/venv/bin/activate
             pip install -e . pytest
             VWC_TARGETS=local VWC_LOCALES=C,C.UTF-8 pytest tests/integration -v
 
-  # vwc's BSD support is ported from FreeBSD. OpenBSD and NetBSD differ (no -L,
-  # other error messages), so these show how far off we are without failing.
   openbsd:
     runs-on: ubuntu-latest
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: vmactions/openbsd-vm@v1
         with:
           usesh: true
-          prepare: pkg_add python%3
+          prepare: pkg_add python%3.13 py3-pip
           run: |
-            python3 -m venv .venv
-            . .venv/bin/activate
+            /usr/local/bin/python3.13 -m venv ~/venv
+            . ~/venv/bin/activate
             pip install -e . pytest
             VWC_TARGETS=local VWC_LOCALES=C,en_US.UTF-8 pytest tests/integration -v
 
   netbsd:
     runs-on: ubuntu-latest
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: vmactions/netbsd-vm@v1
         with:
           usesh: true
-          prepare: /usr/sbin/pkg_add pkgin && pkgin -y install python312
+          prepare: /usr/sbin/pkg_add -u python311 py311-pip
           run: |
-            python3.12 -m venv .venv
-            . .venv/bin/activate
+            python3.11 -m venv ~/venv
+            . ~/venv/bin/activate
             pip install -e . pytest
             VWC_TARGETS=local VWC_LOCALES=C,en_US.UTF-8 pytest tests/integration -v

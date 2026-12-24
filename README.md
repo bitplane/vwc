@@ -24,14 +24,14 @@ and copies its output, errors and exit codes byte for byte:
   what counts as a word, non-breaking spaces, when errors are reported)
 * uutils coreutils (Ubuntu's default `wc` since 25.10)
 * BusyBox 1.35 to 1.37 (as built on Alpine)
-* FreeBSD and macOS
+* FreeBSD, macOS, OpenBSD and NetBSD
 
 Character classes and display widths come from your C library, in your
 locale, so they agree with the real thing. `--help` and `--version` hand over
 to the real `wc`, because their text depends on how your distro built it.
 
-Set `VWC_PLATFORM` (e.g. `gnu-9.4`, `busybox-1.37`, `uutils`, `bsd`) to
-pretend to be something else.
+Set `VWC_PLATFORM` (e.g. `gnu-9.4`, `busybox-1.37`, `uutils`, `openbsd`,
+`macos`) to pretend to be something else.
 
 ## 🧪 Testing
 
@@ -60,7 +60,7 @@ run in podman; CI runs FreeBSD, OpenBSD, NetBSD and macOS natively.
   - [x] Coverage
     - [x] Prove it: merge `.coverage` from containers
     - [x] Write more tests
-- [ ] OpenBSD and NetBSD (currently pretends to be FreeBSD)
+- [x] OpenBSD and NetBSD
 - [ ] Translated messages in non-English locales
 - [ ] Performance tune
   - [ ] Evaluate options
