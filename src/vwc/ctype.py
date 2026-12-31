@@ -21,11 +21,22 @@ WEOF = 0xFFFFFFFF
 
 def _was_c_locale() -> bool:
     """
-    Python changes a C/POSIX locale into UTF-8 at startup (PEP 538 and 540),
-    which would make us think the user wanted UTF-8. UTF-8 mode is switched on
-    by a C locale, so if it's on without being asked for, the locale was C.
+    Detect a C/POSIX locale that Python coerced to UTF-8 at startup (PEP 538).
+    Before 3.15, implicit UTF-8 mode was a hint that we started in C.
     """
-    return bool(sys.flags.utf8_mode) and "PYTHONUTF8" not in os.environ
+    if not sys.flags.utf8_mode or "PYTHONUTF8" in os.environ:
+        return False
+    if sys.version_info < (3, 15):
+        return True
+
+    # UTF-8 mode is now the default (PEP 686). Only infer coercion when
+    # LC_CTYPE looks like Python's replacement for a legacy or unset LANG.
+    return (
+        not os.environ.get("LC_ALL")
+        and os.environ.get("PYTHONCOERCECLOCALE") != "0"
+        and os.environ.get("LANG", "") in ("", "C", "POSIX")
+        and os.environ.get("LC_CTYPE") in ("C.UTF-8", "C.utf8", "UTF-8")
+    )
 
 
 def _load_libc():
