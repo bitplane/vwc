@@ -18,12 +18,37 @@ import wcwidth as _wcwidth
 
 WEOF = 0xFFFFFFFF
 
+# What Python sets LC_CTYPE to when it replaces a C locale (PEP 538)
+COERCED_LOCALES = ("C.UTF-8", "C.utf8", "UTF-8")
+
+
+def _startup_environ() -> dict[bytes, bytes] | None:
+    """The environment we were started with, before Python changed it."""
+    try:
+        with open("/proc/self/environ", "rb") as file:
+            data = file.read()
+    except OSError:
+        return None
+    # An empty environment is possible, but so is a /proc that hides it
+    if not data:
+        return None
+    return dict(item.split(b"=", 1) for item in data.split(b"\0") if b"=" in item)
+
 
 def _was_c_locale() -> bool:
     """
     Detect a C/POSIX locale that Python coerced to UTF-8 at startup (PEP 538).
-    Before 3.15, implicit UTF-8 mode was a hint that we started in C.
+
+    Python does that by setting LC_CTYPE, so if it isn't what we were started
+    with, the locale was C. Without /proc we have to guess: before 3.15,
+    implicit UTF-8 mode was a hint that we started in C.
     """
+    lc_ctype = os.environ.get("LC_CTYPE")
+    startup = _startup_environ()
+    if startup is not None:
+        original = startup.get(b"LC_CTYPE")
+        return lc_ctype in COERCED_LOCALES and os.fsencode(lc_ctype) != original
+
     if not sys.flags.utf8_mode or "PYTHONUTF8" in os.environ:
         return False
     if sys.version_info < (3, 15):
@@ -35,7 +60,7 @@ def _was_c_locale() -> bool:
         not os.environ.get("LC_ALL")
         and os.environ.get("PYTHONCOERCECLOCALE") != "0"
         and os.environ.get("LANG", "") in ("", "C", "POSIX")
-        and os.environ.get("LC_CTYPE") in ("C.UTF-8", "C.utf8", "UTF-8")
+        and lc_ctype in COERCED_LOCALES
     )
 
 

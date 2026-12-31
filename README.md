@@ -33,9 +33,10 @@ to the real `wc`, because their text depends on how your distro built it.
 Set `VWC_PLATFORM` (e.g. `gnu-9.4`, `busybox-1.37`, `uutils`, `openbsd`,
 `macos`) to pretend to be something else.
 
-On Python 3.15 and later, if `LANG` is unset, `C` or `POSIX`, an explicit
-`LC_CTYPE=C.UTF-8` can look just like Python's automatic locale change.
-Set `LC_ALL=C.UTF-8` (where available) to make UTF-8 counting unambiguous.
+Python replaces a `C` locale with a UTF-8 one when it starts. On Linux we can
+tell, but without `/proc` (macOS and the BSDs) we have to guess, and on Python
+3.15 and later the guess can be wrong if `LC_CTYPE` is set or the locale isn't
+installed. Set `LC_ALL` to make it unambiguous.
 
 ## 🧪 Testing
 
