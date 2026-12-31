@@ -7,6 +7,8 @@ Like `wc`, but with a live preview output to stderr if it's a tty.
 
 ![cast](https://bitplane.net/dev/python/vwc/vwc.cast.png)
 
+It'll act like your own `wc`, whether that's busybox, gnu or bsd.
+
 ## ▶️ installing
 
 ```bash
@@ -51,38 +53,6 @@ Each script in `tests/integration/test_scripts` runs with the real `wc` and
 with `vwc`, in the `C` and `C.UTF-8` locales, on each target in
 `tests/integration/targets.py`, and everything has to match. Linux targets
 run in podman; CI runs FreeBSD, OpenBSD, NetBSD and macOS natively.
-
-## ✅ To Do
-
-- [x] Detect platform and mirror it
-- [x] Integration tests
-  - [x] Create runner
-  - [x] Containers
-    - [x] GNU (8.30 → 9.11, glibc and musl)
-    - [x] uutils
-    - [x] BusyBox
-    - [x] BSD (FreeBSD/macOS/OpenBSD/NetBSD in CI)
-  - [x] Coverage
-    - [x] Prove it: merge `.coverage` from containers
-    - [x] Write more tests
-- [x] OpenBSD and NetBSD
-- [ ] Translated messages in non-English locales
-- [ ] Performance tune
-  - [ ] Evaluate options
-    - [x] `numba`
-      - fast on large files
-      - slower on small ones, even with cache
-      - bulky af
-      - difficult to install
-    - [ ] `Cython`
-      - requires pre-built wheels
-      - can we execute without compiler?
-    - [ ] `pypy`
-      - is this still as good as it used to be?
-      - is it more available?
-  - [ ] Implement one or more of them
-  - [ ] Add to test suite
-- [ ] Record `asciinema` video(s)
 
 ## 💣 Known bugs
 
